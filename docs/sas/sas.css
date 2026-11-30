@@ -1,0 +1,6 @@
+/* Couleur propre à l'app SAS (vert sapin) pour ne pas la confondre avec l'app micro-entreprise */
+:root { --accent: #0f7d6e; --accent-soft: rgba(15, 125, 110, 0.12); }
+@media (prefers-color-scheme: dark) { :root { --accent: #3cc2ae; --accent-soft: rgba(60, 194, 174, 0.18); } }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset:disabled { opacity: 0.6; }
+.field.link { color: var(--accent); justify-content: flex-start; text-align: left; font-size: 16px; }

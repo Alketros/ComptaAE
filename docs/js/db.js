@@ -1,8 +1,8 @@
 // Stockage local (IndexedDB) : ventes, achats, justificatifs, réglages.
 // Les fichiers sont stockés en ArrayBuffer (plus fiable que Blob sur Safari).
 
-const DB_NAME = 'compta-ae';
-const VERSION = 1;
+/** Base de données nommée. La micro-entreprise utilise 'compta-ae', la SAS 'compta-sas'. */
+export function createDB(DB_NAME, stores = ['sales', 'purchases', 'attachments'], VERSION = 1) {
 let dbPromise;
 
 function open() {
@@ -11,7 +11,7 @@ function open() {
       const req = indexedDB.open(DB_NAME, VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
-        for (const name of ['sales', 'purchases', 'attachments']) {
+        for (const name of stores) {
           if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'id' });
         }
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
@@ -34,7 +34,7 @@ async function run(store, mode, fn) {
   });
 }
 
-export const db = {
+return {
   all: (store) => run(store, 'readonly', (s) => s.getAll()),
   get: (store, id) => run(store, 'readonly', (s) => s.get(id)),
   put: (store, obj) => run(store, 'readwrite', (s) => s.put(obj)),
@@ -43,6 +43,9 @@ export const db = {
   setMeta: (key, value) => run('meta', 'readwrite', (s) => s.put(value, key)),
   attachmentKeys: () => run('attachments', 'readonly', (s) => s.getAllKeys()),
 };
+}
+
+export const db = createDB('compta-ae');
 
 /** Demande au navigateur de ne pas effacer les données (Safari 17+). */
 export async function requestPersistence() {

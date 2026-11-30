@@ -1,6 +1,6 @@
 // Fonctionnement hors ligne : l'app est mise en cache à la première ouverture.
 // Les fichiers lourds (lecture des scans) sont mis en cache au premier usage.
-const VERSION = 'v1.0.0';
+const VERSION = 'v1.1.0';
 const CORE = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/fiscal.js', 'js/db.js', 'js/extract.js', 'js/export.js',
@@ -15,7 +15,7 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== VERSION && k !== 'ocr').map((k) => caches.delete(k))))
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => /^v\d/.test(k) && k !== VERSION).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

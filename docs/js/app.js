@@ -900,7 +900,7 @@ function SettingsScreen({ state, api }) {
       <div class="help-item"><b>Salarié + micro</b><span>Vos cotisations micro s'ajoutent à celles de votre salaire. Côté impôts, le CA se déclare chaque printemps sur la 2042-C-PRO (voir l'accueil).</span></div>
       <div class="help-item"><b>Confidentialité</b><span>Tout reste dans votre iPhone : aucune donnée n'est envoyée sur internet, même la lecture des factures.</span></div>
     </div>
-    <p class="note" style="text-align:center">Compta AE · version 1.0</p>
+    <p class="note" style="text-align:center">Compta AE · version 1.1 · <a class="link" href="sas/">Ouvrir Compta SAS (société)</a></p>
   </div>`;
 }
 

@@ -112,7 +112,7 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
 
-function workbook(sheets) {
+export function workbook(sheets) {
   const n = sheets.length;
   const files = [
     { name: '[Content_Types].xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('') + '</Types>' },
@@ -219,7 +219,7 @@ export function buildXLSX(state, scope) {
 // ---------- PDF ----------
 
 let pdfLibPromise;
-function loadPdfLib() {
+export function loadPdfLib() {
   if (!pdfLibPromise) {
     const base = new URL('../vendor/', import.meta.url).href;
     const load = (src) => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
@@ -231,7 +231,7 @@ function loadPdfLib() {
 }
 
 // Les polices PDF standard ne connaissent pas les espaces fines insécables
-const P = (s) => String(s ?? '').replace(/[  ]/g, ' ');
+export const P = (s) => String(s ?? '').replace(/[  ]/g, ' ');
 
 export async function buildPDF(state, scope) {
   await loadPdfLib();
