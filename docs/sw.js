@@ -1,9 +1,9 @@
 // Fonctionnement hors ligne : l'app est mise en cache à la première ouverture.
 // Les fichiers lourds (lecture des scans) sont mis en cache au premier usage.
-const VERSION = 'v1.1.0';
+const VERSION = 'v1.2.0';
 const CORE = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/fiscal.js', 'js/db.js', 'js/extract.js', 'js/export.js',
+  'js/app.js', 'js/fiscal.js', 'js/db.js', 'js/extract.js', 'js/export.js', 'js/account.js',
   'vendor/preact-htm.mjs', 'vendor/pdfjs/pdf.min.mjs', 'vendor/pdfjs/pdf.worker.min.mjs',
   'vendor/jspdf.umd.min.js', 'vendor/jspdf.plugin.autotable.min.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',

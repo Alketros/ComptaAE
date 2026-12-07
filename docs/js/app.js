@@ -3,6 +3,7 @@ import * as F from './fiscal.js';
 import { db, requestPersistence } from './db.js';
 import { readDocument, pdfPages } from './extract.js';
 import * as X from './export.js';
+import * as A from './account.js';
 
 const { CATEGORIES, CATEGORY_KEYS, METHODS, PURCHASE_CATEGORIES, PURCHASE_ICONS, eur, frDate } = F;
 
@@ -17,14 +18,14 @@ const upsert = (list, item) => {
 };
 
 function useStore() {
-  const [state, setState] = useState({ loaded: false, sales: [], purchases: [], settings: F.withDefaults() });
+  const [state, setState] = useState({ loaded: false, sales: [], purchases: [], movements: [], settings: F.withDefaults() });
   const ref = useRef(state);
   ref.current = state;
 
   useEffect(() => {
     (async () => {
-      const [sales, purchases, settings] = await Promise.all([db.all('sales'), db.all('purchases'), db.getMeta('settings')]);
-      setState({ loaded: true, sales: sales || [], purchases: purchases || [], settings: F.withDefaults(settings) });
+      const [sales, purchases, settings, movements] = await Promise.all([db.all('sales'), db.all('purchases'), db.getMeta('settings'), db.getMeta('movements')]);
+      setState({ loaded: true, sales: sales || [], purchases: purchases || [], movements: movements || [], settings: F.withDefaults(settings) });
       requestPersistence();
     })().catch((e) => setState((s) => ({ ...s, loaded: true, error: String(e?.message || e) })));
   }, []);
@@ -41,6 +42,16 @@ function useStore() {
       if (p.attachmentId) await db.del('attachments', p.attachmentId);
       await db.del('purchases', p.id);
       setState((st) => ({ ...st, purchases: st.purchases.filter((x) => x.id !== p.id) }));
+    },
+    async saveMovement(m) {
+      const movements = upsert(ref.current.movements, m);
+      await db.setMeta('movements', movements);
+      setState((st) => ({ ...st, movements }));
+    },
+    async deleteMovement(m) {
+      const movements = ref.current.movements.filter((x) => x.id !== m.id);
+      await db.setMeta('movements', movements);
+      setState((st) => ({ ...st, movements }));
     },
     async addAttachment(att) { const id = F.uid(); await db.put('attachments', { id, ...att }); return id; },
     delAttachment: (id) => id && db.del('attachments', id),
@@ -59,9 +70,13 @@ function useStore() {
       const newPurchases = backup.purchases.filter((x) => !pIds.has(x.id));
       for (const s of newSales) await db.put('sales', s);
       for (const p of newPurchases) await db.put('purchases', p);
+      const mIds = new Set(st.movements.map((x) => x.id));
+      const movements = [...st.movements, ...(backup.movements || []).filter((x) => !mIds.has(x.id))];
+      await db.setMeta('movements', movements);
       let settings = st.settings;
       if (!settings.businessName && !settings.siret) { settings = backup.settings; await db.setMeta('settings', settings); }
-      setState((cur) => ({ ...cur, settings, sales: [...cur.sales, ...newSales], purchases: [...cur.purchases, ...newPurchases] }));
+      else if (!settings.account && backup.settings.account) { settings = { ...settings, account: backup.settings.account }; await db.setMeta('settings', settings); }
+      setState((cur) => ({ ...cur, settings, movements, sales: [...cur.sales, ...newSales], purchases: [...cur.purchases, ...newPurchases] }));
       return { sales: newSales.length, purchases: newPurchases.length };
     },
   }), []);
@@ -671,6 +686,15 @@ function Dashboard({ state, api, setTab }) {
     <//>`}
     ${hasData && backupAge > 30 && html`<div class="banner">💾 <span>${s.lastBackup ? `Dernière sauvegarde il y a ${backupAge} jours.` : 'Aucune sauvegarde pour l’instant.'} <button class="link" onClick=${() => setTab('export')}>Sauvegarder maintenant</button></span></div>`}
 
+    ${(() => {
+      const acc = A.accountState(state);
+      return html`<button class="card" style="display:block;width:100%;text-align:left;border:0;font:inherit;color:inherit" onClick=${() => setTab('accounts')}>
+        <div class="card-title"><span class="ico">💳</span>Compte<span class="spacer"></span><span class="muted">›</span></div>
+        ${acc ? html`<div class="grid2"><${Stat} label="Disponible maintenant" value=${acc.current} cls=${acc.current < 0 ? 'red' : ''} /><${Stat} label="Prévu (à venir inclus)" value=${acc.projected} cls=${acc.projected < 0 ? 'red' : 'indigo'} /></div>`
+          : html`<div class="small muted">Indiquez le solde de votre compte pour suivre l'argent disponible.</div>`}
+      </button>`;
+    })()}
+
     <${Card} title="Déclaration URSSAF" ico="🏛️">
       <div class="big">${F.cap(decl.label)}</div>
       <div class="small" style="margin:2px 0 6px">
@@ -751,7 +775,7 @@ function Dashboard({ state, api, setTab }) {
 // Export
 // ======================================================================
 
-function ExportScreen({ state, api }) {
+function ExportScreen({ state, api, setTab }) {
   const now = new Date();
   const [kind, setKind] = useState('year');
   const [year, setYear] = useState(now.getFullYear());
@@ -805,7 +829,8 @@ function ExportScreen({ state, api }) {
 
   const years = Array.from({ length: 7 }, (_, i) => now.getFullYear() - i);
   return html`<div class="screen">
-    <div class="header"><h1>Export</h1></div>
+    <div class="header"><button class="link" style="font-size:17px" onClick=${() => setTab('settings')}>‹ Réglages</button></div>
+    <h1 style="font-size:28px;margin:0 0 14px">Export et sauvegarde</h1>
     <${Section} label="Période">
       <div style="padding:8px 10px">
         <div class="segmented">${[['year', 'Année'], ['quarter', 'Trimestre'], ['month', 'Mois']].map(([k, l]) =>
@@ -849,15 +874,138 @@ function ExportScreen({ state, api }) {
 }
 
 // ======================================================================
+// Comptes : argent disponible, mouvements, à venir
+// ======================================================================
+
+function MoveForm({ entry, type, preset, state, api, onClose }) {
+  const t = entry?.type || type || 'withdraw';
+  const [f, setF] = useState(() => ({
+    type: t,
+    date: entry?.date || preset?.date || F.today(),
+    amount: entry ? F.amountInput(Math.abs(entry.amount)) : preset?.amount != null ? F.amountInput(Math.abs(preset.amount)) : '',
+    sign: entry?.type === 'adjust' ? (entry.amount < 0 ? -1 : 1) : (preset?.amount < 0 ? -1 : 1),
+    label: entry?.label || preset?.label || '',
+    period: entry?.period || preset?.period || null,
+  }));
+  const set = (p) => setF((x) => ({ ...x, ...p }));
+  const amount = F.parseAmount(f.amount);
+  const def = A.MOVE_TYPES[f.type];
+  const save = async () => {
+    const value = f.type === 'adjust' ? f.sign * Math.abs(amount) : Math.abs(amount);
+    await api.saveMovement({ ...(entry || {}), id: entry?.id || F.uid(), createdAt: entry?.createdAt || new Date().toISOString(),
+      type: f.type, date: f.date, amount: F.round2(value), label: f.label.trim(), period: f.type === 'urssaf' ? f.period : null });
+    onClose();
+  };
+  const types = Object.fromEntries(Object.entries(A.MOVE_TYPES).filter(([k]) => k !== 'adjust' || f.type === 'adjust').map(([k, v]) => [k, v.label]));
+  return html`<${Sheet} title=${entry ? 'Mouvement' : def.label} onCancel=${onClose} onDone=${save} doneDisabled=${!(amount > 0)}>
+    <${Section} label="Mouvement" help=${f.type === 'withdraw' ? "L'argent que vous vous versez sur votre compte personnel : ce n'est pas une dépense de l'entreprise, il n'apparaît pas dans la comptabilité." : f.type === 'deposit' ? "Argent que vous remettez sur le compte (apport, remboursement d'une dépense perso payée par erreur, dépôt d'espèces…)." : ''}>
+      <${SelectField} label="Type" value=${f.type} onChange=${(v) => set({ type: v })} options=${types} />
+      ${f.type === 'adjust' && html`<${SelectField} label="Sens" value=${String(f.sign)} onChange=${(v) => set({ sign: Number(v) })} options=${{ '1': 'Ajouter au solde', '-1': 'Retirer du solde' }} />`}
+      <${AmountInput} label="Montant" value=${f.amount} onInput=${(v) => set({ amount: v })} />
+      <${DateField} label="Date" value=${f.date} onInput=${(v) => set({ date: v })} />
+      <${TextField} label="Libellé" left value=${f.label} placeholder="Facultatif" onInput=${(v) => set({ label: v })} />
+    <//>
+    ${entry && html`<button class="btn danger block" onClick=${async () => { if (confirm('Supprimer ce mouvement ?')) { await api.deleteMovement(entry); onClose(); } }}>Supprimer</button>`}
+  <//>`;
+}
+
+function StartForm({ state, api, onClose }) {
+  const acc = state.settings.account;
+  const [amount, setAmount] = useState(acc ? F.amountInput(acc.amount) : '');
+  const [date, setDate] = useState(acc?.date || F.today());
+  const v = F.parseAmount(amount);
+  const save = () => { api.updateSettings({ account: A.makeStart(state, v, date) }); onClose?.(); };
+  return html`
+    <${Section} label="Point de départ" help="Regardez le solde de votre compte bancaire (appli de la banque) et recopiez-le. À partir de là, l'app calcule le solde avec vos ventes encaissées, vos achats et les mouvements que vous ajoutez.">
+      <${AmountInput} label="Solde du compte" value=${amount} onInput=${setAmount} />
+      <${DateField} label="À la date du" value=${date} onInput=${setDate} />
+    <//>
+    <button class="btn block" disabled=${v == null} onClick=${save}>Enregistrer le point de départ</button>`;
+}
+
+function AccountScreen({ state, api, openMove, openForm }) {
+  const [editStart, setEditStart] = useState(false);
+  const [realText, setRealText] = useState('');
+  const acc = useMemo(() => A.accountState(state), [state.sales, state.purchases, state.movements, state.settings]);
+  if (!acc || editStart) {
+    return html`<div class="screen">
+      <div class="header"><h1>Comptes</h1></div>
+      ${!acc && html`<div class="banner">💳 <span>Suivez l'argent réellement disponible sur votre compte pro, et ce qui va arriver (factures à encaisser, URSSAF à payer).</span></div>`}
+      <${StartForm} state=${state} api=${api} onClose=${() => setEditStart(false)} />
+      ${editStart && html`<p class="note" style="text-align:center"><button class="link" onClick=${() => setEditStart(false)}>Annuler</button></p>`}
+    </div>`;
+  }
+  const real = F.parseAmount(realText);
+  const diff = real == null ? null : F.round2(real - acc.current);
+  const groups = {};
+  for (const f of acc.past) (groups[f.date.slice(0, 7)] ||= []).push(f);
+  const open = (f) => f.kind === 'move' ? openMove({ entry: f.ref }) : openForm({ type: f.kind, entry: f.ref });
+
+  return html`<div class="screen">
+    <div class="header"><h1>Comptes</h1></div>
+
+    <div class="card" style="text-align:center">
+      <div class="small muted">Disponible sur le compte</div>
+      <div class="num ${acc.current < 0 ? 'red' : ''}" style="font-size:38px;font-weight:700;letter-spacing:-0.02em;margin:2px 0">${eur(acc.current)}</div>
+      <div class="tiny muted">Départ : ${eur(acc.start.amount)} le ${frDate(acc.start.date)}</div>
+      <div class="row" style="margin-top:14px;gap:8px">
+        <button class="btn secondary sm" style="flex:1" onClick=${() => openMove({ type: 'withdraw' })}>− Retrait</button>
+        <button class="btn secondary sm" style="flex:1" onClick=${() => openMove({ type: 'deposit' })}>+ Apport</button>
+        <button class="btn secondary sm" style="flex:1" onClick=${() => openMove({ type: 'expense' })}>Autre…</button>
+      </div>
+    </div>
+
+    <${Card} title="À venir" ico="🔮">
+      ${acc.receivableTotal > 0 && html`<div class="line"><span class="k">+ À encaisser (${acc.receivables.length} facture${acc.receivables.length > 1 ? 's' : ''})</span><span class="v green">${eur(acc.receivableTotal)}</span></div>`}
+      ${acc.urssaf.map((u) => html`<div class="line">
+        <span class="k">− URSSAF ${u.label}${u.running ? ' (en cours, estimé)' : ` · avant le ${frDate(u.deadline)}`}</span>
+        <span class="v red">${eur(u.amount)}</span></div>
+        ${!u.running && html`<div style="text-align:right;margin:-2px 0 4px"><button class="pay-btn" onClick=${() => openMove({ type: 'urssaf', preset: { amount: u.amount, period: u.key, label: `URSSAF ${u.label}` } })}>✓ Payé</button></div>`}`)}
+      ${acc.future.map((f) => html`<div class="line"><span class="k">${f.amount < 0 ? '−' : '+'} ${f.label} (${frDate(f.date)})</span><span class="v ${f.amount < 0 ? 'red' : 'green'}">${eur(Math.abs(f.amount))}</span></div>`)}
+      ${!acc.receivableTotal && !acc.urssaf.length && !acc.future.length && html`<div class="small muted">Rien en attente.</div>`}
+      <div class="divider"></div>
+      <${Line} k="Solde prévu" v=${acc.projected} strong cls=${acc.projected < 0 ? 'red' : 'indigo'} />
+      <div class="note">Ce qui restera une fois les factures encaissées et l'URSSAF payée. C'est votre vrai budget disponible.</div>
+    <//>
+
+    <${Card} title="Vérifier avec la banque" ico="⚖️">
+      <label class="field" style="padding:0"><span class="small muted">Solde affiché par la banque</span>
+        <input type="text" inputmode="decimal" class="num" placeholder="0,00" value=${realText} onInput=${(e) => setRealText(e.target.value)} /><span class="suffix">€</span></label>
+      ${diff != null && (Math.abs(diff) < 0.01 ? html`<div class="small green">✓ Tout correspond.</div>` : html`
+        <div class="small orange">Écart de ${eur(diff)} : ${diff > 0 ? 'un encaissement ou un apport' : 'un retrait, un achat ou des frais'} n'est sans doute pas saisi.</div>
+        <button class="btn secondary sm" style="margin-top:8px" onClick=${() => { openMove({ type: 'adjust', preset: { amount: diff, label: 'Ajustement au relevé' } }); setRealText(''); }}>Corriger l'écart (${eur(diff)})</button>`)}
+    <//>
+
+    ${acc.cashSales > 0 && html`<div class="banner">💶 <span>${eur(acc.cashSales)} de ventes en espèces depuis le départ : elles ne sont pas comptées sur le compte. Ajoutez un « Apport » quand vous les déposez à la banque.</span></div>`}
+
+    ${!acc.past.length && html`<div class="empty"><div class="ico">💳</div>Aucun mouvement depuis le point de départ.</div>`}
+    ${Object.keys(groups).sort().reverse().map((k) => html`
+      <div class="group-title"><span>${F.cap(F.monthName(F.monthOf(k + '-01')))} ${k.slice(0, 4)}</span><span>${eur(groups[k].reduce((a, f) => a + f.amount, 0))}</span></div>
+      <div class="list">${groups[k].map((f) => html`
+        <button class="item" onClick=${() => open(f)}>
+          <div class="emoji">${f.kind === 'sale' ? '💶' : f.kind === 'purchase' ? '🧾' : A.MOVE_TYPES[f.ref.type]?.icon}</div>
+          <div class="main"><div class="t1">${f.label}</div><div class="t3">${frDate(f.date)}${f.detail ? ' · ' + f.detail : ''}</div></div>
+          <div class="amount"><div class=${f.amount < 0 ? 'red' : 'green'}>${f.amount < 0 ? '−' : '+'}${eur(Math.abs(f.amount))}</div><div class="tiny muted">${eur(f.balance)}</div></div>
+        </button>`)}</div>`)}
+
+    <p class="note" style="text-align:center"><button class="link" onClick=${() => setEditStart(true)}>Modifier le point de départ</button></p>
+  </div>`;
+}
+
+// ======================================================================
 // Réglages
 // ======================================================================
 
-function SettingsScreen({ state, api }) {
+function SettingsScreen({ state, api, setTab }) {
   const s = state.settings;
   const up = (patch) => api.updateSettings(patch);
   const rate = (k) => (v) => up({ rates: { ...s.rates, [k]: v } });
   return html`<div class="screen">
     <div class="header"><h1>Réglages</h1></div>
+    <div class="list" style="margin-bottom:18px">
+      <button class="item" onClick=${() => setTab('export')}><div class="emoji">🗂️</div>
+        <div class="main"><div class="t1">Export et sauvegarde</div><div class="t2">Registres PDF / Excel, dossier pour l'URSSAF, sauvegarde</div></div><span class="muted">›</span></button>
+    </div>
     <${Section} label="Mon entreprise" help="Ces informations apparaissent en tête des exports.">
       <${TextField} label="Nom commercial" value=${s.businessName} onInput=${(v) => up({ businessName: v })} />
       <${TextField} label="Nom et prénom" value=${s.ownerName} autocap="words" onInput=${(v) => up({ ownerName: v })} />
@@ -912,30 +1060,33 @@ const ICONS = {
   home: html`<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2 2.8 11h2.7v9h5v-6h3v6h5v-9h2.7z"/></svg>`,
   sales: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5a4 4 0 1 0 0 7M7 11h6M7 13.5h6" stroke-linecap="round"/></svg>`,
   purchases: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h2.5l2.2 10.5h10l2-7.5H6.4"/><circle cx="9.5" cy="19" r="1.4"/><circle cx="16.5" cy="19" r="1.4"/></svg>`,
-  export: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7.5 7.5 12 3l4.5 4.5M5 12v7.5h14V12"/></svg>`,
+  accounts: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18M16 14.5h2" stroke-linecap="round"/><path d="M6 6V5a1.5 1.5 0 0 1 1.9-1.4L17 6"/></svg>`,
   settings: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>`,
 };
-const TABS = [['home', 'Accueil'], ['sales', 'Ventes'], ['purchases', 'Achats'], ['export', 'Export'], ['settings', 'Réglages']];
+const TABS = [['home', 'Accueil'], ['sales', 'Ventes'], ['purchases', 'Achats'], ['accounts', 'Comptes'], ['settings', 'Réglages']];
 
 function App() {
   const [state, api] = useStore();
   const [tab, setTabRaw] = useState(() => { try { return sessionStorage.getItem('tab') || 'home'; } catch { return 'home'; } });
   const [form, setForm] = useState(null);
+  const [move, setMove] = useState(null);
   const setTab = (t) => { setTabRaw(t); try { sessionStorage.setItem('tab', t); } catch { } window.scrollTo(0, 0); };
 
   if (!state.loaded) return html`<div class="screen"><div class="empty"><div class="spinner"></div></div></div>`;
   if (state.error) return html`<div class="screen"><div class="card"><b>Impossible d'ouvrir les données.</b><p class="small muted">${state.error}</p>
     <p class="small muted">Si vous êtes en navigation privée, ouvrez l'app normalement.</p></div></div>`;
 
-  const props = { state, api, openForm: setForm, setTab };
+  const props = { state, api, openForm: setForm, setTab, openMove: setMove };
   return html`
+    ${move && html`<${MoveForm} key=${move.entry?.id || move.type} entry=${move.entry} type=${move.type} preset=${move.preset} state=${state} api=${api} onClose=${() => setMove(null)} />`}
     ${tab === 'home' && html`<${Dashboard} ...${props} />`}
     ${tab === 'sales' && html`<${SalesScreen} ...${props} />`}
     ${tab === 'purchases' && html`<${PurchasesScreen} ...${props} />`}
+    ${tab === 'accounts' && html`<${AccountScreen} ...${props} />`}
     ${tab === 'export' && html`<${ExportScreen} ...${props} />`}
     ${tab === 'settings' && html`<${SettingsScreen} ...${props} />`}
     <nav class="tabbar">${TABS.map(([k, l]) => html`
-      <button class=${tab === k ? 'active' : ''} onClick=${() => setTab(k)}>${ICONS[k]}<span>${l}</span></button>`)}</nav>
+      <button class=${tab === k || (tab === 'export' && k === 'settings') ? 'active' : ''} onClick=${() => setTab(k)}>${ICONS[k]}<span>${l}</span></button>`)}</nav>
     ${form?.type === 'sale' && html`<${SaleForm} key=${form.entry?.id || 'new'} entry=${form.entry} draft=${form.draft} state=${state} api=${api} onClose=${() => setForm(null)} />`}
     ${form?.type === 'purchase' && html`<${PurchaseForm} key=${form.entry?.id || 'new'} entry=${form.entry} draft=${form.draft} state=${state} api=${api} onClose=${() => setForm(null)} />`}`;
 }

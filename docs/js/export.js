@@ -341,7 +341,7 @@ export async function buildBackup(state, getAttachment) {
     atts.push({ id, type: a.type, name: a.name });
     files.push({ name: `attachments/${id}`, data: a.data });
   }
-  const json = JSON.stringify({ app: 'compta-ae', version: 1, exportedAt: new Date().toISOString(), settings: state.settings, sales: state.sales, purchases: state.purchases, attachments: atts }, null, 1);
+  const json = JSON.stringify({ app: 'compta-ae', version: 1, exportedAt: new Date().toISOString(), settings: state.settings, sales: state.sales, purchases: state.purchases, movements: state.movements || [], attachments: atts }, null, 1);
   const d = new Date();
   const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   return { blob: zip([{ name: 'backup.json', data: json }, ...files]), name: `Sauvegarde_ComptaAE_${stamp}.zip` };
@@ -353,5 +353,5 @@ export function readBackup(buffer) {
   const b = JSON.parse(new TextDecoder().decode(entries['backup.json']));
   if (b.app !== 'compta-ae') throw new Error("Ce fichier n'est pas une sauvegarde Compta AE.");
   const attachments = (b.attachments || []).map((a) => ({ ...a, data: entries[`attachments/${a.id}`] })).filter((a) => a.data);
-  return { settings: withDefaults(b.settings), sales: b.sales || [], purchases: b.purchases || [], attachments };
+  return { settings: withDefaults(b.settings), sales: b.sales || [], purchases: b.purchases || [], movements: b.movements || [], attachments };
 }
